@@ -6,8 +6,10 @@
 
 zonos3-rs is a native Rust library for
 [ZONOS3-Mini](https://github.com/Zyphra/ZONOS3-Mini) (built through ggml) that
-synthesizes Russian speech in-process on a Windows x64 CPU — no server, network,
-Python or FFmpeg at runtime.
+synthesizes speech in-process on a Windows x64 CPU — no server, network,
+Python or FFmpeg at runtime. The synthesis is multilingual; the default
+language in `SynthRequest::new` and the `speak` example is Russian (`ru`) —
+see [Choosing a language](#choosing-a-language).
 
 Architecture: a Cargo workspace with two crates — `zonos3-sys` (a narrow C ABI
 over the server's C++ pipeline) and `zonos3` (the safe API, WAV I/O, tests and
@@ -169,6 +171,26 @@ path) is optional; without it the file is written as `speak.wav` in the current
 folder. The example synthesizes with seed 42 and temperature 0.65 and the voice
 from `ZONOS3_REF_WAV`; it reports an error on missing models, a missing voice or
 a bad WAV.
+
+## Choosing a language
+
+The default language is Russian (`ru`) — in `SynthRequest::new` and in the
+`speak` example. Any of the 44 codes in the pinned core's
+[language registry](https://github.com/Zyphra/ZONOS3-Mini/blob/9d9dfaae33f8b8303f22966e7b047fb976f261b2/model/src/zonos3/registries/languages.json)
+can be passed to `SynthRequest::language`; `en_us` and `en_gb` are two codes
+of the same language (English). PCM generation is verified for ru and de with
+LACI and for en_us without LACI; quality and the remaining languages are not
+verified.
+
+```rust
+let request = zonos3::SynthRequest::new("Hello, world!").language("en_us").laci(false);
+```
+
+LACI is enabled by default and requires a matching (language, JSON) pair in
+`EngineConfig.laci_heads`. `ZONOS3_LACI_RU` (see
+[Environment variables](#environment-variables)) belongs to the Russian
+`speak` example and the model tests. For a language without heads, turn LACI
+off (`.laci(false)`).
 
 ## Tests
 

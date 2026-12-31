@@ -13,8 +13,13 @@ Windows x64 CPU.
 
 zonos3-rs is a native Rust library for
 [ZONOS3-Mini](https://github.com/Zyphra/ZONOS3-Mini) (built through ggml) that
-synthesizes Russian speech in-process on Windows x64 CPU — no server, network,
-Python or FFmpeg at runtime.
+synthesizes speech in-process on Windows x64 CPU — no server, network,
+Python or FFmpeg at runtime. The synthesis is multilingual: the pinned core's
+[language registry](https://github.com/Zyphra/ZONOS3-Mini/blob/9d9dfaae33f8b8303f22966e7b047fb976f261b2/model/src/zonos3/registries/languages.json)
+holds 44 codes for 43 languages (`en_us` and `en_gb` are English variants),
+and the default in `SynthRequest::new` and the `speak` example is Russian
+(`ru`). PCM generation is verified for ru and de with LACI and for en_us
+without LACI; quality and the other languages are not verified.
 
 **Status: prototype.** Whole-phrase synthesis works, and so does a voice from
 a WAV/PCM reference (speaker embedding). Not connected yet: streaming output,
@@ -38,8 +43,13 @@ Built for [TTSBard](https://github.com/ttsbard/TTSBard) · based on
 
 zonos3-rs — нативная Rust-библиотека для
 [ZONOS3-Mini](https://github.com/Zyphra/ZONOS3-Mini) (сборка через ggml),
-синтезирующая русскую речь внутри процесса на Windows x64 CPU — без сервера,
-сети, Python и FFmpeg во время работы.
+синтезирующая речь внутри процесса на Windows x64 CPU — без сервера, сети,
+Python и FFmpeg во время работы. Синтез многоязычный: в
+[реестре языков](https://github.com/Zyphra/ZONOS3-Mini/blob/9d9dfaae33f8b8303f22966e7b047fb976f261b2/model/src/zonos3/registries/languages.json)
+закреплённого ядра 44 кода для 43 языков (`en_us` и `en_gb` — варианты
+английского), по умолчанию в `SynthRequest::new` и в примере `speak` —
+русский (`ru`). Проверена генерация PCM: ru и de с LACI, en_us без LACI;
+качество и остальные языки не проверялись.
 
 **Статус: прототип.** Синтез фразы целиком работает, как и голос по
 WAV/PCM-референсу (speaker embedding). Ещё не подключены: потоковый вывод,
