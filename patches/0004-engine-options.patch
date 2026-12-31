@@ -1,0 +1,64 @@
+diff --git a/servers/ggml/src/server/state.h b/servers/ggml/src/server/state.h
+index 8195a67..bce6446 100644
+--- a/servers/ggml/src/server/state.h
++++ b/servers/ggml/src/server/state.h
+@@ -77,6 +77,13 @@ struct ServerState {
+     int context_capacity = 0;                        // rows of a slot (configure_frame_budget)
+     int batch_slots = 8;
+     int zac_threads = 4; // lanes per decoder
++    // Fel's Voice Lab (patch 0004): per-state overrides of the env rules. The defaults keep the upstream behavior:
++    // the backbone and ZAC lane warmups run unless ZONOS3_NO_WARMUP is set, and the LACI retake threshold comes from
++    // ZONOS3_LACI_UNREAD_TOKENS (patch 0002; unset = upstream's rule). The C ABI engine sets them per engine, so
++    // sibling engines in one process stay independent.
++    bool warmup = true;          // false: skip both warmups regardless of the env
++    int laci_unread_tokens = -1; // >= 0: force the patch-0002 retake threshold (text tokens a take may leave unread
++                                 // at its end before it is retaken); -1: the patch-0002 env rule
+     bool use_gpu = ZONOS3_DEFAULT_USE_GPU;
+     bool prof = false;
+     std::string stream_decode_default = "prefix";
+diff --git a/servers/ggml/src/server/scheduler.cpp b/servers/ggml/src/server/scheduler.cpp
+index 16b777c..fdafefc 100644
+--- a/servers/ggml/src/server/scheduler.cpp
++++ b/servers/ggml/src/server/scheduler.cpp
+@@ -85,7 +85,7 @@ static std::vector<int32_t> decode_rows(const ServerState & s, const ReqJob & jo
+ static void zac_lane_loop(ServerState & s, ZacLane & lane) {
+     const int ncb = lane.zac.n_codebooks, sr = lane.zac.sample_rate;
+     // Warm this lane's pipelines before serving so the first block doesn't JIT-compile on a request's critical path.
+-    if (!getenv("ZONOS3_NO_WARMUP")) {
++    if (s.warmup && !getenv("ZONOS3_NO_WARMUP")) {
+         const int H = 32;
+         std::vector<int32_t> codes((size_t) H * ncb, 0);
+         std::vector<float> pcm;
+@@ -202,8 +202,8 @@ static void submit_finalize(ServerState & s, const std::shared_ptr<ReqJob> & job
+ 
+ // A throwaway prefill + decode step at every ladder width JIT-compiles every backbone graph pipeline before the
+ // first request.
+-static bool warmup_backbone(zonos3_batch_ctx & bc) {
+-    if (getenv("ZONOS3_NO_WARMUP")) return true;
++static bool warmup_backbone(zonos3_batch_ctx & bc, bool warmup) {
++    if (!warmup || getenv("ZONOS3_NO_WARMUP")) return true;
+     const int W = bc.W, n0 = 16;
+     std::vector<float> ids((size_t) n0 * W, 0.0f);
+     std::vector<float> logits((size_t) bc.av * bc.ncb, 0.0f);
+@@ -254,8 +254,10 @@ void attach_probe(const ServerState & s, ReqJob & job) {
+     const auto & hp = s.model.hp;
+     const int W = (int) hp.n_codebooks + 1, P = job.prompt.prefill_frames;
+     zonos3_laci::SessionParams p;
+-    // Fel's Voice Lab: how many text tokens a take may leave unread at its end before it is retaken (unset: upstream's rule)
+-    if (const char * unread = getenv("ZONOS3_LACI_UNREAD_TOKENS"); unread && *unread) p.cfg.unread_tokens = atoi(unread);
++    // Fel's Voice Lab: how many text tokens a take may leave unread at its end before it is retaken (unset: upstream's
++    // rule). s.laci_unread_tokens (patch 0004) forces it per engine; otherwise the patch-0002 env still rules.
++    if (s.laci_unread_tokens >= 0) p.cfg.unread_tokens = s.laci_unread_tokens;
++    else if (const char * unread = getenv("ZONOS3_LACI_UNREAD_TOKENS"); unread && *unread) p.cfg.unread_tokens = atoi(unread);
+     p.heads = *gr.laci;
+     for (int r = job.prompt.n_rows - P; r < job.prompt.n_rows; ++r)
+         p.prefill_rows.emplace_back(job.prompt.ids.begin() + (size_t) r * W, job.prompt.ids.begin() + (size_t) (r + 1) * W);
+@@ -381,7 +383,7 @@ static void worker_loop(ServerState & s) {
+     features.probe_max_text = s.probe_max_text;   // LACI / span-follow probes (0 without --laci-heads)
+     if (!zonos3_batch_init(bc, s.model, B, s.context_capacity, s.steer.sources, features))
+         return fail_start("batch init failed");
+-    if (!warmup_backbone(bc)) return fail_start("backbone warmup failed");
++    if (!warmup_backbone(bc, s.warmup)) return fail_start("backbone warmup failed");
+     std::vector<std::shared_ptr<ReqJob>> slot_job(B);
+     { std::lock_guard<std::mutex> lk(s.sched_mtx); s.worker_ready = true; }
+     s.sched_cv.notify_all();

@@ -1,0 +1,16 @@
+/target
+/build
+**/*.rs.bk
+*.wav
+!crates/zonos3/tests/fixtures/*.wav
+
+# Local artifacts: vendor tree, model kits, voices, logs, secrets.
+/vendor/
+/.work/
+/models/
+/gguf/
+/voices/
+/reference/
+*.gguf
+*.log
+.env

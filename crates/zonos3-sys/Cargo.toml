@@ -1,0 +1,10 @@
+[package]
+name = "zonos3-sys"
+version = "0.1.0"
+edition = "2021"
+description = "Raw C ABI bindings to the ZONOS3-Mini ggml pipeline (native build of the upstream server libraries)"
+license = "MIT"
+build = "build.rs"
+links = "zonos3_capi"
+
+[dependencies]

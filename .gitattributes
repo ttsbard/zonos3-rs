@@ -1,0 +1,11 @@
+# Normalize repository text to LF; checkout may use platform eol
+# (core.autocrlf) except where overridden below.
+* text=auto
+
+# Patches must stay byte-exact across checkout: core.autocrlf=true would
+# otherwise rewrite them to CRLF and break `git apply`.
+patches/*.patch text eol=lf
+
+# Binaries.
+*.wav binary
+*.gguf binary

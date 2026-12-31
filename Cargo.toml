@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["crates/zonos3-sys", "crates/zonos3"]
+
+# No panic may cross the C ABI of zonos3-sys. Keep unwind everywhere; the FFI
+# boundary converts panics into errors with catch_unwind.
+[profile.release]
+panic = "unwind"
+codegen-units = 1
+lto = false
+
+[profile.dev]
+panic = "unwind"
