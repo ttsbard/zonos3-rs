@@ -26,6 +26,8 @@ a WAV/PCM reference (speaker embedding). Not connected yet: streaming output,
 cancellation, separate reference codes via zac-encoder + ssl-teacher, steering
 and speech editing.
 
+The next-stage plan lives in the [roadmap](ROADMAP.md#english).
+
 - Windows x64 CPU only (AVX2 required); one synthesis at a time per engine,
   and a running synthesis cannot be cancelled.
 
@@ -55,6 +57,8 @@ Python и FFmpeg во время работы. Синтез многоязычн
 WAV/PCM-референсу (speaker embedding). Ещё не подключены: потоковый вывод,
 отмена, отдельные reference codes через zac-encoder + ssl-teacher, steering и
 редактирование речи.
+
+План следующего этапа — в [дорожной карте](ROADMAP.md#русский).
 
 - Только Windows x64 CPU (нужен AVX2); один синтез за раз на движок, идущий
   синтез отменить нельзя.
