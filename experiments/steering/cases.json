@@ -1,0 +1,106 @@
+{
+  "schema_version": 1,
+  "purpose": "Planned fixtures, not a public API or measured results",
+  "language": "ru",
+  "seed": 42,
+  "temperature": 0.65,
+  "offset_unit": "Unicode scalar values in original text, zero-based, end exclusive",
+  "cases": [
+    {
+      "id": "neutral-start",
+      "text": "Сегодня мы встретимся у старого моста.",
+      "controls": {},
+      "control_spans": [],
+      "expected": "Evaluate no-control baseline synthesis and record output as the reference."
+    },
+    {
+      "id": "zero-dose",
+      "text": "Сегодня мы встретимся у старого моста.",
+      "controls": {
+        "delivery.whisper": 0.0,
+        "delivery.loud": 0.0,
+        "delivery.tempo": 0.0,
+        "emotions.happy": 0.0
+      },
+      "control_spans": [],
+      "expected": "Evaluate whether dose-0.0 controls differ from the no-control baseline."
+    },
+    {
+      "id": "trial-delivery-whisper",
+      "text": "Сегодня мы встретимся у старого моста.",
+      "controls": {
+        "delivery.whisper": 0.5
+      },
+      "control_spans": [],
+      "expected": "Evaluate whether whisper dose 0.5 changes delivery versus the baseline."
+    },
+    {
+      "id": "trial-delivery-loud",
+      "text": "Сегодня мы встретимся у старого моста.",
+      "controls": {
+        "delivery.loud": 0.5
+      },
+      "control_spans": [],
+      "expected": "Evaluate whether loud dose 0.5 changes loudness versus the baseline."
+    },
+    {
+      "id": "trial-delivery-tempo",
+      "text": "Сегодня мы встретимся у старого моста.",
+      "controls": {
+        "delivery.tempo": 0.5
+      },
+      "control_spans": [],
+      "expected": "Evaluate whether tempo dose 0.5 changes speech rate versus the baseline."
+    },
+    {
+      "id": "trial-emotions-happy",
+      "text": "Сегодня мы встретимся у старого моста.",
+      "controls": {
+        "emotions.happy": 0.5
+      },
+      "control_spans": [],
+      "expected": "Evaluate whether happy dose 0.5 changes perceived emotion versus the baseline."
+    },
+    {
+      "id": "neutral-repeat",
+      "text": "Сегодня мы встретимся у старого моста.",
+      "controls": {},
+      "control_spans": [],
+      "expected": "Evaluate reproducibility against neutral-start under the same seed."
+    },
+    {
+      "id": "span-reading-whisper-word",
+      "text": "Скажи тихо, потом повтори.",
+      "control_span_follow": "reading",
+      "controls": {},
+      "control_spans": [
+        {
+          "target": "тихо",
+          "start": 6,
+          "end": 10,
+          "controls": {
+            "delivery.whisper": 0.5
+          }
+        }
+      ],
+      "expected": "Evaluate that span [6,10) resolves to 'тихо' and whether whisper 0.5 stays scoped to the span."
+    },
+    {
+      "id": "span-reading-whisper-secret",
+      "text": "В 12:30 скажи 🤫 секрет и уходи.",
+      "control_span_follow": "reading",
+      "controls": {},
+      "control_spans": [
+        {
+          "target": "секрет",
+          "start": 16,
+          "end": 22,
+          "controls": {
+            "delivery.whisper": 0.5
+          }
+        }
+      ],
+      "expected": "Evaluate that span [16,22) resolves to 'секрет' past the emoji and whether whisper 0.5 stays scoped to the span."
+    }
+  ]
+}

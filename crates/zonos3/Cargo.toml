@@ -7,3 +7,7 @@ license = "MIT"
 
 [dependencies]
 zonos3-sys = { path = "../zonos3-sys" }
+
+# Research harness only (the steer example and test read experiments/steering/cases.json).
+[dev-dependencies]
+serde_json = "1"
