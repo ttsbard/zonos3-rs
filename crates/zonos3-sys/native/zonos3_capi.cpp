@@ -7,6 +7,12 @@
 // plan_generate -> make_job -> submit_job, waiting on the job channel like the
 // non-streaming HTTP handler does.
 //
+// Steering (experimental): zonos3_engine_load_steer adds the optional
+// steer.gguf (the server's --steer) and zonos3_synthesize_steer carries a
+// request's controls / control_spans / control_span_follow into the same JSON
+// body, so the core validates and applies them exactly like the server. The
+// ABI v1 entry points share this code with a NULL steer argument.
+//
 // Exception discipline of every exported entry point: nothing that can throw
 // (std::string ops, make_unique, vector growth, json, lock_guard, thread
 // creation, model loaders) runs outside an outer try/catch that returns a
@@ -29,6 +35,7 @@
 #include "spk-encoder.h"
 #include "zonos3-generation.h"
 #include "zonos3-laci.h"
+#include "zonos3-steer.h"
 
 #include <algorithm>
 #include <atomic>
@@ -268,27 +275,181 @@ void stop_started_scheduler(Engine * e) noexcept {
     }
 }
 
-} // namespace
+// ---- steering (experimental) ----
 
-struct zonos3_engine : Engine {};
-
-extern "C" {
-
-ZONOS3_CAPI uint32_t zonos3_abi_version(void) { return 1; }
-
-ZONOS3_CAPI const char * zonos3_static_error(void) { return g_static_error_buf; }
-
-ZONOS3_CAPI const char * zonos3_last_error(const zonos3_engine * engine) {
-    if (!engine) return "";
-    // When a diagnostic could not be moved into last_error (bad_alloc at the
-    // assignment), the fixed fallback carries it and last_error may still
-    // hold the previous message.
-    if (engine->last_error_fallback_live.load())
-        return engine->last_error_fallback;
-    return engine->last_error.c_str();
+// Structural check of the steering arrays of a zonos3_steer_request: a
+// non-zero reserved byte, a count without its array or a NULL id, with the
+// reason in `why`. What the controls mean is the core's to reject.
+bool steer_arrays_ok(const zonos3_steer_request * steer, std::string & why) {
+    auto controls_ok = [&](const zonos3_steer_control * controls, size_t n, const char * what) {
+        if (n && !controls) {
+            why = std::string(what) + " count without its array";
+            return false;
+        }
+        for (size_t i = 0; i < n; i++)
+            if (!controls[i].id) {
+                why = std::string(what) + " [" + std::to_string(i) + "]: null id";
+                return false;
+            }
+        return true;
+    };
+    for (uint8_t r : steer->reserved)
+        if (r) {
+            why = "steer: reserved bytes must be 0";
+            return false;
+        }
+    // 0 is the documented "core default"; anything else must be a real rate (NaN would
+    // otherwise slip past the > 0 test below and silently mean the default).
+    if (!std::isfinite(steer->span_rate) || steer->span_rate < 0.0) {
+        why = "steer: span_rate must be finite and >= 0 (0 = the core's default), got ";
+        why += std::isfinite(steer->span_rate) ? nlohmann::json(steer->span_rate).dump() : "a non-finite value";
+        return false;
+    }
+    if (!controls_ok(steer->controls, steer->controls_count, "steer: controls")) return false;
+    if (steer->spans_count && !steer->spans) {
+        why = "steer: spans count without its array";
+        return false;
+    }
+    for (size_t i = 0; i < steer->spans_count; i++)
+        if (!controls_ok(steer->spans[i].controls, steer->spans[i].controls_count, "steer: control span controls"))
+            return false;
+    return true;
 }
 
-ZONOS3_CAPI zonos3_status zonos3_engine_load(const zonos3_config * config, zonos3_engine ** out_engine) {
+// The body POST /v2/generate accepts, from the v1 request fields.
+nlohmann::json request_body(const Engine * e, const zonos3_synth_request * request) {
+    nlohmann::json body;
+    body["text"] = request->text;
+    body["language"] = request->language ? request->language : "en_us";
+    body["speaker_mode"] = "embedding";
+    const std::vector<uint8_t> npy = npy_f32(e->speaker.data(), e->speaker.size());
+    body["speaker_embedding_base64"] = base64_encode(npy.data(), npy.size());
+    body["stream"] = false;
+    body["format"] = "pcm";
+    body["laci"] = request->laci != 0;
+    body["text_normalization"] = request->text_normalization != 0;
+    if (request->has_seed) body["seed"] = request->seed;
+    if (request->temperature >= 0.0f) body["temperature"] = (double) request->temperature;
+    if (request->max_frames > 0) body["max_tokens"] = request->max_frames;
+    return body;
+}
+
+// The steering fields of the body: the server's `controls`, `control_spans`
+// and `control_span_follow`. A NULL request adds nothing, so the body is the
+// one zonos3_synthesize builds. The arrays are read here and here only.
+void add_steer_body(nlohmann::json & body, const zonos3_steer_request * steer) {
+    if (!steer) return;
+    if (steer->controls_count) {
+        nlohmann::json controls = nlohmann::json::object();
+        for (size_t i = 0; i < steer->controls_count; i++) controls[steer->controls[i].id] = steer->controls[i].dose;
+        body["controls"] = std::move(controls);
+    }
+    if (steer->spans_count) {
+        nlohmann::json spans = nlohmann::json::array();
+        for (size_t i = 0; i < steer->spans_count; i++) {
+            const zonos3_steer_span & sp = steer->spans[i];
+            nlohmann::json controls = nlohmann::json::object();
+            for (size_t j = 0; j < sp.controls_count; j++) controls[sp.controls[j].id] = sp.controls[j].dose;
+            spans.push_back(nlohmann::json{{"start", sp.start}, {"end", sp.end}, {"controls", std::move(controls)}});
+        }
+        body["control_spans"] = std::move(spans);
+        if (steer->span_rate > 0.0) body["control_span_rate"] = steer->span_rate;
+        // Without spans the core ignores the follow mode; it falls back to the
+        // character-rate schedule when the language has no alignment heads.
+        if (steer->follow_reading) body["control_span_follow"] = "reading";
+    }
+}
+
+// plan_generate -> make_job -> submit_job, waiting on the job channel like the
+// non-streaming HTTP handler does; the final PCM lands in out_pcm. Runs inside
+// the caller's guard: plan_generate throws HttpError (400) for a rejected
+// request, which the guard maps to ZONOS3_ERR_REQUEST.
+zonos3_status run_synthesis(Engine * e, nlohmann::json body, zonos3_pcm * out_pcm) {
+    zs::ServerState & s = e->state;
+    zs::GeneratePlan plan = zs::plan_generate(s, body, std::nullopt);
+    std::shared_ptr<zs::ReqJob> job = zs::make_job(s, std::move(plan));
+    const uint32_t sample_rate = (uint32_t) job->gr.decoder->zac.sample_rate;
+    zs::submit_job(s, job);
+
+    std::vector<float> pcm;
+    {
+        std::unique_lock<std::mutex> lk(job->m);
+        job->cv.wait(lk, [&] { return job->finished; });
+        for (auto & b : job->pcm) pcm.insert(pcm.end(), b.begin(), b.end());
+    }
+    if (job->failed) return set_err(e, ZONOS3_ERR_GENERATION, "the generation failed");
+    if (pcm.empty()) return set_err(e, ZONOS3_ERR_GENERATION, "the generation produced no audio");
+
+    // malloc/memcpy from here on: no throwing op between the allocations and
+    // the out_pcm stores, so a failure can never leak a half-filled pcm
+    // (out_pcm stays zeroed on every error path).
+    float * samples = static_cast<float *>(std::malloc(pcm.size() * sizeof(float)));
+    if (!samples) return set_err(e, ZONOS3_ERR_INTERNAL, "out of memory");
+    std::memcpy(samples, pcm.data(), pcm.size() * sizeof(float));
+    out_pcm->samples = samples;
+    out_pcm->len = pcm.size();
+    out_pcm->sample_rate = sample_rate;
+    out_pcm->eos_frame = job->eos_frame;
+    out_pcm->read_frame = job->read_frame;
+    if (!job->laci_record.empty()) {
+        char * rec = static_cast<char *>(std::malloc(job->laci_record.size() + 1));
+        if (rec) {
+            std::memcpy(rec, job->laci_record.c_str(), job->laci_record.size() + 1);
+            out_pcm->laci_record = rec;
+        }
+    }
+    return ZONOS3_OK;
+}
+
+} // namespace
+
+// The handle type needs the complete Engine; the two entry-point bodies below
+// need the complete handle (make_unique), so they sit outside the namespace
+// with internal linkage.
+struct zonos3_engine : Engine {};
+
+// zonos3_synthesize and zonos3_synthesize_steer: the same request, the latter
+// with the steering arrays (NULL: the v1 body unchanged). `caller` names the
+// entry point in the diagnostics.
+static zonos3_status synthesize_impl(zonos3_engine * engine, const zonos3_synth_request * request,
+                                     const zonos3_steer_request * steer, zonos3_pcm * out_pcm, const char * caller) {
+    if (out_pcm) *out_pcm = zonos3_pcm{};
+    // Non-allocating diagnostic "<caller>: <what>"; with no engine it goes to
+    // the thread-local static buffer (set_err_raw stores there for a NULL engine).
+    const auto raw = [&](zonos3_status code, const char * what) noexcept {
+        NoAllocMsg msg;
+        msg.append(caller);
+        msg.append(": ");
+        msg.append(what);
+        return set_err_raw(engine, code, msg.c_str());
+    };
+    if (!engine) return raw(ZONOS3_ERR_ARG, "null engine");
+    try {
+        std::lock_guard<std::mutex> lock(engine->mtx);
+        if (!request || !out_pcm) return set_err(engine, ZONOS3_ERR_ARG, "synthesize: null argument");
+        if (!request->text || !*request->text) return set_err(engine, ZONOS3_ERR_ARG, "synthesize: empty text");
+        if (!engine->has_speaker) return set_err(engine, ZONOS3_ERR_STATE, "synthesize: no speaker set");
+        if (steer) {
+            std::string why;
+            if (!steer_arrays_ok(steer, why)) return set_err(engine, ZONOS3_ERR_ARG, why);
+        }
+        return guard(engine, ZONOS3_ERR_GENERATION, [&]() -> zonos3_status {
+            nlohmann::json body = request_body(engine, request);
+            add_steer_body(body, steer);
+            return run_synthesis(engine, std::move(body), out_pcm);
+        });
+    } catch (const std::bad_alloc &) {
+        return raw(ZONOS3_ERR_INTERNAL, "out of memory");
+    } catch (const std::exception & ex) {
+        return set_err_raw(engine, ZONOS3_ERR_INTERNAL, ex.what());   // the v1 wording: the bare what()
+    } catch (...) {
+        return raw(ZONOS3_ERR_INTERNAL, "unknown native failure");
+    }
+}
+
+// zonos3_engine_load and zonos3_engine_load_steer; `steer_path` is the
+// latter's bundle (NULL: no steering).
+static zonos3_status load_engine(const zonos3_config * config, const char * steer_path, zonos3_engine ** out_engine) {
     if (out_engine) *out_engine = nullptr;
     if (!config || !out_engine) return set_static_error_raw("zonos3_engine_load: null argument"), ZONOS3_ERR_ARG;
     if (!config->backbone_path || !config->zac_path)
@@ -326,6 +487,17 @@ ZONOS3_CAPI zonos3_status zonos3_engine_load(const zonos3_config * config, zonos
             if (!zonos3_model_load(s.model, backbone.c_str(), false))
                 return set_err(e, ZONOS3_ERR_MODEL, "failed to load model " + backbone);
             if (!zs::configure_frame_budget(s, err)) return set_err(e, ZONOS3_ERR_MODEL, err);
+
+            // Steering bundle (zonos3_engine_load_steer): like the server's --steer, loaded after the backbone, which
+            // checks its hidden size / speaker dim / bank sources, and before start_scheduler, whose batch init takes
+            // the bundle's hidden bank sources. Without a path steering stays off: the neutral pipeline as before.
+            if (steer_path) {
+                if (!zonos3_steer_load(s.steer, steer_path, s.model, err))
+                    return set_err(e, ZONOS3_ERR_MODEL,
+                                   std::string("failed to load steering bundle ") + steer_path + ": " + err);
+                s.steer_path = steer_path;
+                s.steer_loaded = true;
+            }
 
             for (const auto & [lang, path] : s.laci_heads) {
                 zonos3_laci::LaciHeads heads = zonos3_laci::LaciHeads::load(path);
@@ -412,6 +584,78 @@ ZONOS3_CAPI zonos3_status zonos3_engine_load(const zonos3_config * config, zonos
         stop_started_scheduler(engine_unique.get());
         set_static_error_raw("zonos3_engine_load: unknown native failure");
         return ZONOS3_ERR_MODEL;
+    }
+}
+
+extern "C" {
+
+ZONOS3_CAPI uint32_t zonos3_abi_version(void) { return 1; }
+
+ZONOS3_CAPI uint32_t zonos3_steer_abi_version(void) { return 1; }
+
+ZONOS3_CAPI const char * zonos3_static_error(void) { return g_static_error_buf; }
+
+ZONOS3_CAPI const char * zonos3_last_error(const zonos3_engine * engine) {
+    if (!engine) return "";
+    // When a diagnostic could not be moved into last_error (bad_alloc at the
+    // assignment), the fixed fallback carries it and last_error may still
+    // hold the previous message.
+    if (engine->last_error_fallback_live.load())
+        return engine->last_error_fallback;
+    return engine->last_error.c_str();
+}
+
+ZONOS3_CAPI zonos3_status zonos3_engine_load(const zonos3_config * config, zonos3_engine ** out_engine) {
+    return load_engine(config, nullptr, out_engine);
+}
+
+ZONOS3_CAPI zonos3_status zonos3_engine_load_steer(const zonos3_config * config, const char * steer_path,
+                                                   zonos3_engine ** out_engine) {
+    return load_engine(config, steer_path, out_engine);
+}
+
+ZONOS3_CAPI zonos3_status zonos3_steer_count(const zonos3_engine * engine, size_t * out_count) {
+    if (!engine || !out_count) return set_static_error_raw("zonos3_steer_count: null argument"), ZONOS3_ERR_ARG;
+    try {
+        std::lock_guard<std::mutex> lock(engine->mtx);
+        const zs::ServerState & s = engine->state;
+        *out_count = s.steer_loaded ? s.steer.dirs.size() : 0;
+        return ZONOS3_OK;
+    } catch (const std::exception & ex) {
+        NoAllocMsg msg;
+        msg.append("zonos3_steer_count: ");
+        msg.append(ex.what());
+        return set_err_raw(engine, ZONOS3_ERR_INTERNAL, msg.c_str());
+    } catch (...) {
+        return set_err_raw(engine, ZONOS3_ERR_INTERNAL, "zonos3_steer_count: unknown native failure");
+    }
+}
+
+ZONOS3_CAPI zonos3_status zonos3_steer_directions(const zonos3_engine * engine, zonos3_steer_direction_info * out,
+                                                  size_t * len_io) {
+    if (!engine || !len_io) return set_static_error_raw("zonos3_steer_directions: null argument"), ZONOS3_ERR_ARG;
+    try {
+        std::lock_guard<std::mutex> lock(engine->mtx);
+        const zs::ServerState & s = engine->state;
+        const size_t n = s.steer_loaded ? s.steer.dirs.size() : 0;
+        if (out && *len_io >= n) {
+            for (size_t i = 0; i < n; i++) {
+                const zonos3_steer_direction & d = s.steer.dirs[i];   // the core's bundle entry
+                double norm2 = 0;
+                for (float v : d.vec) norm2 += (double) v * (double) v;
+                out[i] = zonos3_steer_direction_info{d.id.c_str(), d.set.c_str(), d.name.c_str(), std::sqrt(norm2),
+                                                    d.source, (uint8_t) d.hidden, (uint8_t) d.axis, {0, 0}};
+            }
+        }
+        *len_io = n;
+        return ZONOS3_OK;
+    } catch (const std::exception & ex) {
+        NoAllocMsg msg;
+        msg.append("zonos3_steer_directions: ");
+        msg.append(ex.what());
+        return set_err_raw(engine, ZONOS3_ERR_INTERNAL, msg.c_str());
+    } catch (...) {
+        return set_err_raw(engine, ZONOS3_ERR_INTERNAL, "zonos3_steer_directions: unknown native failure");
     }
 }
 
@@ -520,70 +764,12 @@ ZONOS3_CAPI zonos3_status zonos3_speaker_set_embedding(zonos3_engine * engine, c
 
 ZONOS3_CAPI zonos3_status zonos3_synthesize(zonos3_engine * engine, const zonos3_synth_request * request,
                                             zonos3_pcm * out_pcm) {
-    if (out_pcm) *out_pcm = zonos3_pcm{};
-    if (!engine) return set_static_error_raw("zonos3_synthesize: null engine"), ZONOS3_ERR_ARG;
-    try {
-        std::lock_guard<std::mutex> lock(engine->mtx);
-        if (!request || !out_pcm) return set_err(engine, ZONOS3_ERR_ARG, "synthesize: null argument");
-        if (!request->text || !*request->text) return set_err(engine, ZONOS3_ERR_ARG, "synthesize: empty text");
-        if (!engine->has_speaker) return set_err(engine, ZONOS3_ERR_STATE, "synthesize: no speaker set");
-        return guard(engine, ZONOS3_ERR_GENERATION, [&]() -> zonos3_status {
-            zs::ServerState & s = engine->state;
-            nlohmann::json body;
-            body["text"] = request->text;
-            body["language"] = request->language ? request->language : "en_us";
-            body["speaker_mode"] = "embedding";
-            const std::vector<uint8_t> npy = npy_f32(engine->speaker.data(), engine->speaker.size());
-            body["speaker_embedding_base64"] = base64_encode(npy.data(), npy.size());
-            body["stream"] = false;
-            body["format"] = "pcm";
-            body["laci"] = request->laci != 0;
-            body["text_normalization"] = request->text_normalization != 0;
-            if (request->has_seed) body["seed"] = request->seed;
-            if (request->temperature >= 0.0f) body["temperature"] = (double) request->temperature;
-            if (request->max_frames > 0) body["max_tokens"] = request->max_frames;
+    return synthesize_impl(engine, request, nullptr, out_pcm, "zonos3_synthesize");
+}
 
-            zs::GeneratePlan plan = zs::plan_generate(s, body, std::nullopt);
-            std::shared_ptr<zs::ReqJob> job = zs::make_job(s, std::move(plan));
-            const uint32_t sample_rate = (uint32_t) job->gr.decoder->zac.sample_rate;
-            zs::submit_job(s, job);
-
-            std::vector<float> pcm;
-            {
-                std::unique_lock<std::mutex> lk(job->m);
-                job->cv.wait(lk, [&] { return job->finished; });
-                for (auto & b : job->pcm) pcm.insert(pcm.end(), b.begin(), b.end());
-            }
-            if (job->failed) return set_err(engine, ZONOS3_ERR_GENERATION, "the generation failed");
-            if (pcm.empty()) return set_err(engine, ZONOS3_ERR_GENERATION, "the generation produced no audio");
-
-            // malloc/memcpy from here on: no throwing op between the
-            // allocations and the out_pcm stores, so a failure can never leak
-            // a half-filled pcm (out_pcm stays zeroed on every error path).
-            float * samples = static_cast<float *>(std::malloc(pcm.size() * sizeof(float)));
-            if (!samples) return set_err(engine, ZONOS3_ERR_INTERNAL, "out of memory");
-            std::memcpy(samples, pcm.data(), pcm.size() * sizeof(float));
-            out_pcm->samples = samples;
-            out_pcm->len = pcm.size();
-            out_pcm->sample_rate = sample_rate;
-            out_pcm->eos_frame = job->eos_frame;
-            out_pcm->read_frame = job->read_frame;
-            if (!job->laci_record.empty()) {
-                char * rec = static_cast<char *>(std::malloc(job->laci_record.size() + 1));
-                if (rec) {
-                    std::memcpy(rec, job->laci_record.c_str(), job->laci_record.size() + 1);
-                    out_pcm->laci_record = rec;
-                }
-            }
-            return ZONOS3_OK;
-        });
-    } catch (const std::bad_alloc &) {
-        return set_err_raw(engine, ZONOS3_ERR_INTERNAL, "zonos3_synthesize: out of memory");
-    } catch (const std::exception & ex) {
-        return set_err_raw(engine, ZONOS3_ERR_INTERNAL, ex.what());
-    } catch (...) {
-        return set_err_raw(engine, ZONOS3_ERR_INTERNAL, "zonos3_synthesize: unknown native failure");
-    }
+ZONOS3_CAPI zonos3_status zonos3_synthesize_steer(zonos3_engine * engine, const zonos3_synth_request * request,
+                                                  const zonos3_steer_request * steer, zonos3_pcm * out_pcm) {
+    return synthesize_impl(engine, request, steer, out_pcm, "zonos3_synthesize_steer");
 }
 
 ZONOS3_CAPI void zonos3_pcm_free(zonos3_pcm * pcm) {

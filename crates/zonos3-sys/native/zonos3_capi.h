@@ -19,6 +19,11 @@
 //    freed.
 //  - zonos3_pcm owns its `samples` and `laci_record`; release them ONLY with
 //    zonos3_pcm_free. The engine never keeps pointers into it.
+//  - Steering (experimental): a zonos3_steer_request and its arrays are read
+//    during the call only (copied into the generation request; no pointer into
+//    them is kept). The strings of a zonos3_steer_direction_info are borrowed from
+//    the engine's loaded bundle, which never changes after load: valid until
+//    zonos3_engine_free. Must not be freed.
 //  - No C++ exception and no Rust panic crosses this boundary: every function
 //    catches everything and reports through the return code + last-error; if
 //    a diagnostic itself cannot be built or stored (out of memory), a fixed
@@ -118,6 +123,78 @@ ZONOS3_CAPI zonos3_status zonos3_speaker_set_embedding(zonos3_engine * engine, c
 ZONOS3_CAPI zonos3_status zonos3_synthesize(zonos3_engine * engine, const zonos3_synth_request * request,
                                             zonos3_pcm * out_pcm);
 ZONOS3_CAPI void zonos3_pcm_free(zonos3_pcm * pcm);
+
+// ---- Steering (experimental; versioned apart from ABI v1) ----
+//
+// The ABI v1 surface above is not extended: its structs keep their layout and
+// zonos3_abi_version stays 1. Steering (the optional steer.gguf direction
+// bundle of the upstream core) has its own entry points and structs, versioned
+// by zonos3_steer_abi_version. Names and shapes may still change.
+
+typedef struct zonos3_steer_control {
+    const char * id; // "<set>.<name>", UTF-8, NUL-terminated
+    double dose;     // finite; 0 = the direction is not applied
+} zonos3_steer_control;
+
+typedef struct zonos3_steer_span {
+    int32_t start; // first code point (Unicode scalar value) of the span in the request text, 0-based
+    int32_t end;   // one past the last code point: 0 <= start < end <= text code points
+    const zonos3_steer_control * controls; // hidden-space directions only (raw ones move the speaker embedding)
+    size_t controls_count;
+} zonos3_steer_span;
+
+typedef struct zonos3_steer_request {
+    const zonos3_steer_control * controls; // whole-phrase controls (raw and hidden)
+    size_t controls_count;
+    const zonos3_steer_span * spans; // hidden-space controls over text ranges; spans may not overlap
+    size_t spans_count;
+    // Frames per text code point of the rate schedule; 0 -> the core's default, 1.0 (a
+    // rough estimate: a rate measured on an earlier take of the same text, audio frames /
+    // code points, places the spans where the words are spoken). Negative or non-finite
+    // is ZONOS3_ERR_ARG.
+    double span_rate;
+    uint8_t follow_reading; // != 0 -> spans follow the reading position when the language has alignment heads
+    uint8_t reserved[7];    // must be 0
+} zonos3_steer_request;
+
+typedef struct zonos3_steer_direction_info {
+    const char * id;   // "<set>.<name>"
+    const char * set;
+    const char * name;
+    double norm;       // L2 norm of the direction vector
+    int32_t source;    // hidden: Full AttnRes bank source; raw: -1
+    uint8_t hidden;    // 1 = hidden space (takes spans); 0 = raw (moves the speaker embedding)
+    uint8_t axis;      // 1 = axis direction; 0 = named
+    uint8_t reserved[2];
+} zonos3_steer_direction_info;
+
+// Version of the steering surface above; bump on any layout change of it.
+ZONOS3_CAPI uint32_t zonos3_steer_abi_version(void);
+
+// zonos3_engine_load with a steering bundle: `steer_path` (steer.gguf) is
+// loaded after the backbone, with its compatibility checks, and before the
+// scheduler starts. A NULL path loads exactly like zonos3_engine_load. A
+// missing or incompatible file fails the load with ZONOS3_ERR_MODEL and the
+// reason in zonos3_static_error (no half-started engine is left behind).
+ZONOS3_CAPI zonos3_status zonos3_engine_load_steer(const zonos3_config * config, const char * steer_path,
+                                                   zonos3_engine ** out_engine);
+
+// Number of directions of the loaded bundle (0 without one) in *out_count.
+ZONOS3_CAPI zonos3_status zonos3_steer_count(const zonos3_engine * engine, size_t * out_count);
+
+// Export the direction list in bundle order (writes the `count` entries into
+// `out` when it is not NULL and *len_io >= count; on return *len_io is the
+// count, so a NULL `out` queries it). Without a bundle the count is 0.
+ZONOS3_CAPI zonos3_status zonos3_steer_directions(const zonos3_engine * engine, zonos3_steer_direction_info * out,
+                                                  size_t * len_io);
+
+// zonos3_synthesize with steering. `steer` NULL, or with no controls and no
+// spans, renders exactly like zonos3_synthesize (the neutral path). Controls
+// or spans without a loaded bundle, an unknown id, a raw control on a span,
+// overlapping spans or a span outside the text are rejected before any
+// generation with ZONOS3_ERR_REQUEST and the reason in zonos3_last_error.
+ZONOS3_CAPI zonos3_status zonos3_synthesize_steer(zonos3_engine * engine, const zonos3_synth_request * request,
+                                                  const zonos3_steer_request * steer, zonos3_pcm * out_pcm);
 
 #ifdef __cplusplus
 } // extern "C"

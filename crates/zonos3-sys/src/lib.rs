@@ -55,6 +55,45 @@ pub struct zonos3_engine {
     _private: [u8; 0],
 }
 
+// Steering surface (experimental), versioned apart from ABI v1 by
+// zonos3_steer_abi_version; the v1 structs above keep their layout.
+#[repr(C)]
+pub struct zonos3_steer_control {
+    pub id: *const c_char,
+    pub dose: f64,
+}
+
+#[repr(C)]
+pub struct zonos3_steer_span {
+    pub start: i32,
+    pub end: i32,
+    pub controls: *const zonos3_steer_control,
+    pub controls_count: usize,
+}
+
+#[repr(C)]
+pub struct zonos3_steer_request {
+    pub controls: *const zonos3_steer_control,
+    pub controls_count: usize,
+    pub spans: *const zonos3_steer_span,
+    pub spans_count: usize,
+    pub span_rate: f64,
+    pub follow_reading: u8,
+    pub reserved: [u8; 7],
+}
+
+#[repr(C)]
+pub struct zonos3_steer_direction_info {
+    pub id: *const c_char,
+    pub set: *const c_char,
+    pub name: *const c_char,
+    pub norm: f64,
+    pub source: i32,
+    pub hidden: u8,
+    pub axis: u8,
+    pub reserved: [u8; 2],
+}
+
 pub const ZONOS3_OK: c_int = 0;
 pub const ZONOS3_ERR_ARG: c_int = 1;
 pub const ZONOS3_ERR_STATE: c_int = 2;
@@ -92,6 +131,24 @@ extern "C" {
         out_pcm: *mut zonos3_pcm,
     ) -> c_int;
     pub fn zonos3_pcm_free(pcm: *mut zonos3_pcm);
+    pub fn zonos3_steer_abi_version() -> u32;
+    pub fn zonos3_engine_load_steer(
+        config: *const zonos3_config,
+        steer_path: *const c_char,
+        out_engine: *mut *mut zonos3_engine,
+    ) -> c_int;
+    pub fn zonos3_steer_count(engine: *const zonos3_engine, out_count: *mut usize) -> c_int;
+    pub fn zonos3_steer_directions(
+        engine: *const zonos3_engine,
+        out: *mut zonos3_steer_direction_info,
+        len_io: *mut usize,
+    ) -> c_int;
+    pub fn zonos3_synthesize_steer(
+        engine: *mut zonos3_engine,
+        request: *const zonos3_synth_request,
+        steer: *const zonos3_steer_request,
+        out_pcm: *mut zonos3_pcm,
+    ) -> c_int;
 }
 
 #[cfg(test)]
@@ -125,5 +182,37 @@ mod layout_tests {
     #[test]
     fn abi_version_is_one() {
         assert_eq!(unsafe { zonos3_abi_version() }, 1);
+    }
+
+    #[test]
+    fn steer_layouts() {
+        // zonos3_steer_control { const char*; double }
+        assert_eq!(offset_of!(zonos3_steer_control, dose), 8);
+        assert_eq!(size_of::<zonos3_steer_control>(), 16);
+        // zonos3_steer_span { i32; i32; const zonos3_steer_control*; size_t }
+        assert_eq!(offset_of!(zonos3_steer_span, end), 4);
+        assert_eq!(offset_of!(zonos3_steer_span, controls), 8);
+        assert_eq!(offset_of!(zonos3_steer_span, controls_count), 16);
+        assert_eq!(size_of::<zonos3_steer_span>(), 24);
+        // zonos3_steer_request { ptr; size_t; ptr; size_t; double; u8; u8[7] }
+        assert_eq!(offset_of!(zonos3_steer_request, controls_count), 8);
+        assert_eq!(offset_of!(zonos3_steer_request, spans), 16);
+        assert_eq!(offset_of!(zonos3_steer_request, spans_count), 24);
+        assert_eq!(offset_of!(zonos3_steer_request, span_rate), 32);
+        assert_eq!(offset_of!(zonos3_steer_request, follow_reading), 40);
+        assert_eq!(offset_of!(zonos3_steer_request, reserved), 41);
+        assert_eq!(size_of::<zonos3_steer_request>(), 48);
+        // zonos3_steer_direction_info { char*; char*; char*; double; i32; u8; u8; u8[2] }
+        assert_eq!(offset_of!(zonos3_steer_direction_info, name), 16);
+        assert_eq!(offset_of!(zonos3_steer_direction_info, norm), 24);
+        assert_eq!(offset_of!(zonos3_steer_direction_info, source), 32);
+        assert_eq!(offset_of!(zonos3_steer_direction_info, hidden), 36);
+        assert_eq!(offset_of!(zonos3_steer_direction_info, axis), 37);
+        assert_eq!(size_of::<zonos3_steer_direction_info>(), 40);
+    }
+
+    #[test]
+    fn steer_abi_version_is_one() {
+        assert_eq!(unsafe { zonos3_steer_abi_version() }, 1);
     }
 }
