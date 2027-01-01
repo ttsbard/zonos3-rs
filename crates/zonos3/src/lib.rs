@@ -9,6 +9,10 @@
 //!
 //! Stage-1 scope (see README): Windows x64 CPU, whole-utterance PCM f32 mono
 //! 44100 Hz, Russian text with normalization and LACI.
+//!
+//! Steering (experimental, research): with a `steer.gguf` loaded, a request
+//! may carry [`Control`]s for the whole phrase and [`ControlSpan`]s over text
+//! fragments. The names and shapes of these items may still change.
 use std::ffi::{c_float, CString};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -124,6 +128,75 @@ fn c_path(path: &Path) -> Result<CString, Error> {
     c_string(s)
 }
 
+fn c_str_to_string(p: *const std::ffi::c_char) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    unsafe { std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned() }
+}
+
+/// One steering control (experimental): a direction of the loaded bundle and
+/// its dose. Positive and negative doses are the two poles of a direction.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Control {
+    /// Direction id, `"<set>.<name>"` as listed by [`Engine::steer_directions`].
+    pub id: String,
+    /// Dose along the direction. 0 leaves the direction out; the core rejects
+    /// a non-finite dose.
+    pub dose: f64,
+}
+
+impl Control {
+    pub fn new(id: impl Into<String>, dose: f64) -> Self {
+        Control {
+            id: id.into(),
+            dose,
+        }
+    }
+}
+
+/// A control over a text fragment (experimental): only hidden-space
+/// directions take spans; raw ones move the speaker embedding of the whole
+/// phrase and are rejected on a span.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ControlSpan {
+    /// First code point (Unicode scalar value) of the fragment, 0-based.
+    pub start: usize,
+    /// One past the last code point: `start < end <= text code points`.
+    pub end: usize,
+    pub controls: Vec<Control>,
+}
+
+/// How the core places [`ControlSpan`]s in time (experimental).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SpanFollow {
+    /// A character-rate schedule (one codec frame per character by default).
+    #[default]
+    Rate,
+    /// The reading position from the language's alignment heads; without
+    /// heads for the language the core falls back to the rate schedule.
+    Reading,
+}
+
+/// A direction of the loaded steering bundle (experimental).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SteerDirection {
+    /// `"<set>.<name>"`.
+    pub id: String,
+    pub set: String,
+    pub name: String,
+    /// L2 norm of the direction vector.
+    pub norm: f64,
+    /// Full AttnRes bank source of a hidden direction; `None` for a raw one.
+    pub source: Option<i32>,
+    /// Hidden space: added to the model's internal states of every generated
+    /// frame, so it may vary inside a request (takes spans). Raw: moves the
+    /// speaker embedding before generation.
+    pub hidden: bool,
+    /// An axis direction rather than a named one.
+    pub axis: bool,
+}
+
 /// Engine configuration: paths to the model kit and LACI heads.
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
@@ -135,6 +208,9 @@ pub struct EngineConfig {
     pub spk_encoder: Option<PathBuf>,
     /// (language, heads JSON) pairs; "ru" needs zonos3_mini_heads_ru.json.
     pub laci_heads: Vec<(String, PathBuf)>,
+    /// steer.gguf (experimental); enables steering controls. Without it a
+    /// request with controls is rejected and the engine renders as before.
+    pub steer: Option<PathBuf>,
     /// Scheduler slots; <= 0 -> 1.
     pub batch_slots: i32,
     /// Frame budget of a request; <= 0 -> the checkpoint registry default.
@@ -156,6 +232,7 @@ impl Default for EngineConfig {
             zac: PathBuf::new(),
             spk_encoder: None,
             laci_heads: Vec::new(),
+            steer: None,
             batch_slots: 0,
             max_frames: 0,
             zac_threads: 0,
@@ -164,7 +241,8 @@ impl Default for EngineConfig {
     }
 }
 
-/// A synthesis request. Defaults: registry sampling, LACI and normalization on.
+/// A synthesis request. Defaults: registry sampling, LACI and normalization on,
+/// no steering.
 #[derive(Debug, Clone)]
 pub struct SynthRequest {
     pub text: String,
@@ -181,6 +259,17 @@ pub struct SynthRequest {
     pub laci: bool,
     /// Text normalization. Default true.
     pub text_normalization: bool,
+    /// Steering of the whole phrase (experimental); raw and hidden directions.
+    pub controls: Vec<Control>,
+    /// Steering of text fragments (experimental); hidden directions only,
+    /// the ranges may not overlap.
+    pub control_spans: Vec<ControlSpan>,
+    /// Placement of `control_spans` (experimental). Default rate schedule.
+    pub control_span_follow: SpanFollow,
+    /// Frames per code point of the rate schedule (experimental). None -> the
+    /// core's default of 1.0, a rough estimate; a rate measured on an earlier
+    /// take of the same text places the spans where the words are spoken.
+    pub control_span_rate: Option<f64>,
 }
 
 impl SynthRequest {
@@ -193,6 +282,10 @@ impl SynthRequest {
             max_frames: None,
             laci: true,
             text_normalization: true,
+            controls: Vec::new(),
+            control_spans: Vec::new(),
+            control_span_follow: SpanFollow::Rate,
+            control_span_rate: None,
         }
     }
 
@@ -219,6 +312,45 @@ impl SynthRequest {
     pub fn text_normalization(mut self, on: bool) -> Self {
         self.text_normalization = on;
         self
+    }
+    /// Add a whole-phrase steering control (experimental). A repeated id
+    /// keeps its last dose.
+    pub fn control(mut self, id: impl Into<String>, dose: f64) -> Self {
+        let control = Control::new(id, dose);
+        self.controls.retain(|c| c.id != control.id);
+        self.controls.push(control);
+        self
+    }
+    /// Add a steering span over the code points `[start, end)` of the text
+    /// (experimental). Indexes are Unicode scalar values of the request text
+    /// as given, before normalization; the core rejects a range outside the
+    /// text or overlapping another span.
+    pub fn span(
+        mut self,
+        start: usize,
+        end: usize,
+        controls: impl IntoIterator<Item = Control>,
+    ) -> Self {
+        self.control_spans.push(ControlSpan {
+            start,
+            end,
+            controls: controls.into_iter().collect(),
+        });
+        self
+    }
+    /// How the spans are placed (experimental).
+    pub fn span_follow(mut self, follow: SpanFollow) -> Self {
+        self.control_span_follow = follow;
+        self
+    }
+    /// The rate schedule's frames per code point (experimental); 0 is the
+    /// core's default. A negative or non-finite rate is [`Error::Arg`].
+    pub fn span_rate(mut self, frames_per_char: f64) -> Self {
+        self.control_span_rate = Some(frames_per_char);
+        self
+    }
+    fn steered(&self) -> bool {
+        !self.controls.is_empty() || !self.control_spans.is_empty()
     }
 }
 
@@ -323,6 +455,10 @@ impl Engine {
             Some(p) => Some(c_path(p)?),
             None => None,
         };
+        let steer = match &config.steer {
+            Some(p) => Some(c_path(p)?),
+            None => None,
+        };
         let laci_storage: Vec<(CString, CString)> = config
             .laci_heads
             .iter()
@@ -347,7 +483,13 @@ impl Engine {
             warmup: i32::from(config.warmup),
         };
         let mut engine: *mut sys::zonos3_engine = ptr::null_mut();
-        let status = guarded(|| unsafe { sys::zonos3_engine_load(&cfg, &mut engine) })?;
+        // Without a bundle the v1 loader: the neutral engine as before.
+        let status = match &steer {
+            Some(path) => guarded(|| unsafe {
+                sys::zonos3_engine_load_steer(&cfg, path.as_ptr(), &mut engine)
+            })?,
+            None => guarded(|| unsafe { sys::zonos3_engine_load(&cfg, &mut engine) })?,
+        };
         map_status(ptr::null_mut(), status)?;
         if engine.is_null() {
             return Err(Error::Internal(
@@ -403,8 +545,40 @@ impl Engine {
         map_status(self.ptr, status)
     }
 
+    /// The steering directions of the loaded bundle in file order
+    /// (experimental); empty when the engine was loaded without one.
+    pub fn steer_directions(&self) -> Result<Vec<SteerDirection>, Error> {
+        let mut count: usize = 0;
+        let status = guarded(|| unsafe { sys::zonos3_steer_count(self.ptr, &mut count) })?;
+        map_status(self.ptr, status)?;
+        let mut raw: Vec<sys::zonos3_steer_direction_info> =
+            (0..count).map(|_| unsafe { std::mem::zeroed() }).collect();
+        let mut len = count;
+        let status = guarded(|| unsafe { sys::zonos3_steer_directions(self.ptr, raw.as_mut_ptr(), &mut len) })?;
+        map_status(self.ptr, status)?;
+        raw.truncate(len);
+        Ok(raw
+            .iter()
+            .map(|d| {
+                let c = |p| c_str_to_string(p);
+                SteerDirection {
+                    id: c(d.id),
+                    set: c(d.set),
+                    name: c(d.name),
+                    norm: d.norm,
+                    source: (d.source >= 0).then_some(d.source),
+                    hidden: d.hidden != 0,
+                    axis: d.axis != 0,
+                }
+            })
+            .collect())
+    }
+
     /// Run a synthesis to completion. Blocks the calling thread; the engine
-    /// processes one request at a time.
+    /// processes one request at a time. A request without steering goes
+    /// through the v1 entry point; one with controls or spans through the
+    /// steering one, which the engine rejects (`Error::Request`) when it was
+    /// loaded without a bundle.
     pub fn synthesize(&self, request: &SynthRequest) -> Result<Pcm, Error> {
         if request.text.trim().is_empty() {
             return Err(Error::Arg("empty text".into()));
@@ -430,7 +604,12 @@ impl Engine {
             read_frame: -1,
             laci_record: ptr::null_mut(),
         };
-        let status = guarded(|| unsafe { sys::zonos3_synthesize(self.ptr, &ffi_req, &mut raw) })?;
+        let status = match FfiSteer::new(request)? {
+            Some(steer) => guarded(|| unsafe {
+                sys::zonos3_synthesize_steer(self.ptr, &ffi_req, &steer.request, &mut raw)
+            })?,
+            None => guarded(|| unsafe { sys::zonos3_synthesize(self.ptr, &ffi_req, &mut raw) })?,
+        };
         map_status(self.ptr, status)?;
         if raw.samples.is_null() || raw.len == 0 {
             unsafe { sys::zonos3_pcm_free(&mut raw) };
@@ -458,6 +637,87 @@ impl Engine {
     }
 }
 
+/// The steering arrays of a request in the ABI shape, owning the storage they
+/// point into (the id strings and the per-span control arrays): every pointer
+/// stays valid for the duration of the call that borrows `request`.
+struct FfiSteer {
+    // Storage the arrays of `request` point into; never read through the
+    // struct again, hence the underscores: dropping them would dangle the ABI.
+    _ids: Vec<CString>,
+    _controls: Vec<sys::zonos3_steer_control>,
+    _span_controls: Vec<Vec<sys::zonos3_steer_control>>,
+    _spans: Vec<sys::zonos3_steer_span>,
+    request: sys::zonos3_steer_request,
+}
+
+impl FfiSteer {
+    /// `Ok(None)` for a request without steering: the v1 entry point serves it.
+    fn new(request: &SynthRequest) -> Result<Option<Self>, Error> {
+        if !request.steered() {
+            return Ok(None);
+        }
+        fn controls_ffi(
+            controls: &[Control],
+            ids: &mut Vec<CString>,
+        ) -> Result<Vec<sys::zonos3_steer_control>, Error> {
+            controls
+                .iter()
+                .map(|c| {
+                    let id = CString::new(c.id.as_str())
+                        .map_err(|_| Error::Arg("control id contains a NUL byte".into()))?;
+                    ids.push(id);
+                    Ok(sys::zonos3_steer_control {
+                        id: ids.last().unwrap().as_ptr(),
+                        dose: c.dose,
+                    })
+                })
+                .collect()
+        }
+        let mut ids = Vec::new();
+        let controls = controls_ffi(&request.controls, &mut ids)?;
+        let mut span_controls = Vec::with_capacity(request.control_spans.len());
+        for span in &request.control_spans {
+            span_controls.push(controls_ffi(&span.controls, &mut ids)?);
+        }
+        let mut spans = Vec::with_capacity(request.control_spans.len());
+        for (span, ffi) in request.control_spans.iter().zip(&span_controls) {
+            // The core indexes the text in i32 code points; a range beyond
+            // that cannot be inside any text it accepts.
+            let (start, end) = match (i32::try_from(span.start), i32::try_from(span.end)) {
+                (Ok(start), Ok(end)) => (start, end),
+                _ => {
+                    return Err(Error::Arg(format!(
+                        "control span [{}, {}) is out of range",
+                        span.start, span.end
+                    )));
+                }
+            };
+            spans.push(sys::zonos3_steer_span {
+                start,
+                end,
+                controls: ffi.as_ptr(),
+                controls_count: ffi.len(),
+            });
+        }
+        let request = sys::zonos3_steer_request {
+            controls: controls.as_ptr(),
+            controls_count: controls.len(),
+            spans: spans.as_ptr(),
+            spans_count: spans.len(),
+            span_rate: request.control_span_rate.unwrap_or(0.0),
+            follow_reading: u8::from(request.control_span_follow == SpanFollow::Reading),
+            reserved: [0; 7],
+        };
+        Ok(Some(FfiSteer {
+            _ids: ids,
+            _controls: controls,
+            _span_controls: span_controls,
+            _spans: spans,
+            request,
+        }))
+    }
+}
+
 impl Drop for Engine {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
@@ -482,9 +742,50 @@ mod tests {
         assert!(config.zac.as_os_str().is_empty());
         assert_eq!(config.spk_encoder, None);
         assert!(config.laci_heads.is_empty());
+        assert_eq!(config.steer, None);
         assert_eq!(config.batch_slots, 0);
         assert_eq!(config.max_frames, 0);
         assert_eq!(config.zac_threads, 0);
+    }
+
+    #[test]
+    fn synth_request_default_is_not_steered() {
+        let request = SynthRequest::new("Проверка.");
+        assert!(!request.steered());
+        assert!(request.controls.is_empty());
+        assert!(request.control_spans.is_empty());
+        assert_eq!(request.control_span_follow, SpanFollow::Rate);
+        assert_eq!(request.control_span_rate, None);
+    }
+
+    #[test]
+    fn control_builder_keeps_the_last_dose_of_an_id() {
+        let request = SynthRequest::new("Проверка.")
+            .control("delivery.loud", 0.5)
+            .control("emotions.happy", 1.0)
+            .control("delivery.loud", 2.0);
+        assert!(request.steered());
+        assert_eq!(
+            request.controls,
+            vec![
+                Control::new("emotions.happy", 1.0),
+                Control::new("delivery.loud", 2.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn span_builder_records_ranges_in_code_points() {
+        let request = SynthRequest::new("Скажи тихо, потом повтори.")
+            .span(6, 10, [Control::new("delivery.whisper", 0.5)])
+            .span_follow(SpanFollow::Reading);
+        assert_eq!(request.control_spans.len(), 1);
+        assert_eq!(request.control_spans[0].start, 6);
+        assert_eq!(request.control_spans[0].end, 10);
+        assert_eq!(request.control_span_follow, SpanFollow::Reading);
+        // The fragment behind [6, 10) in code points.
+        let fragment: String = request.text.chars().skip(6).take(4).collect();
+        assert_eq!(fragment, "тихо");
     }
 
     // The `!Sync` half of the contract is enforced by the `compile_fail`
