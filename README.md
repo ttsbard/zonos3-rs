@@ -26,7 +26,7 @@ a WAV/PCM reference (speaker embedding). Missing in v0.1.0: streaming output,
 cancellation, separate reference codes via zac-encoder + ssl-teacher, steering
 and speech editing.
 
-This branch adds experimental [steering controls](docs/development/README.md).
+`v0.2.0` adds experimental [steering controls](docs/development/README.md).
 
 The next-stage plan lives in the [roadmap](ROADMAP.md#english).
 
@@ -60,7 +60,7 @@ WAV/PCM-референсу (speaker embedding). В v0.1.0 отсутствуют
 отмена, отдельные reference codes через zac-encoder + ssl-teacher, steering и
 редактирование речи.
 
-В этой ветке доступно экспериментальное [управление речью](docs/development/README.md#русский).
+В `v0.2.0` доступно экспериментальное [управление речью](docs/development/README.md#русский).
 
 План следующего этапа — в [дорожной карте](ROADMAP.md#русский).
 

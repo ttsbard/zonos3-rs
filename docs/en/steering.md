@@ -7,8 +7,8 @@ and its parts without degrading the neutral mode? Below: facts, hypotheses, prot
 
 ## Base and status
 
-Research on zonos3-rs `c9ab765`, the prototype on branch `research/steering` (a worktree, no
-commits); upstream `9d9dfaae33f8b8303f22966e7b047fb976f261b2`:
+Research on zonos3-rs `c9ab765`; the prototype was built on branch `research/steering` and
+fast-forwarded into `main` (`ca67a29`…`a907aac`); upstream `9d9dfaae33f8b8303f22966e7b047fb976f261b2`:
 [zonos3-steer.cpp](https://github.com/Zyphra/ZONOS3-Mini/blob/9d9dfaae33f8b8303f22966e7b047fb976f261b2/servers/ggml/src/zonos3-steer.cpp),
 [generate.cpp](https://github.com/Zyphra/ZONOS3-Mini/blob/9d9dfaae33f8b8303f22966e7b047fb976f261b2/servers/ggml/src/server/generate.cpp),
 [scheduler.cpp](https://github.com/Zyphra/ZONOS3-Mini/blob/9d9dfaae33f8b8303f22966e7b047fb976f261b2/servers/ggml/src/server/scheduler.cpp).
@@ -86,7 +86,7 @@ commits); upstream `9d9dfaae33f8b8303f22966e7b047fb976f261b2`:
 - **H4. No carry-over — confirmed.** After steered calls, after rejected requests and after
   the ladders, neutral with the same seed equals the baseline bit-exact.
 
-## Prototype (implemented on research/steering; not frozen)
+## Prototype (implemented, on `main` since `a907aac`; not frozen)
 
 - C++ (`zonos3_capi.{h,cpp}`): the ABI v1 surface is untouched — `zonos3_abi_version` stays 1
   and the v1 structs keep their layout. Steering is separate functions with their own
@@ -113,8 +113,8 @@ commits); upstream `9d9dfaae33f8b8303f22966e7b047fb976f261b2`:
 - Harness: `.\scripts\cargo.ps1 run -p zonos3 --release --example steer` — the `cases.json` fixtures, spans,
   the error matrix, the noise band, ladders, blind pairs (`out/listening/`, the key apart),
   `report.json`; test: `.\scripts\cargo.ps1 test -p zonos3 --release --test steering -- --ignored --nocapture`.
-  In the worktree the build points `ZONOS3_UPSTREAM` at the main repository's vendor tree
-  (read-only).
+  In the main repository the build uses its own `vendor/`; `ZONOS3_UPSTREAM` was only needed
+  in the research worktree, which had no `vendor/` of its own.
 
 ## Request illustration (prototype, trial doses)
 

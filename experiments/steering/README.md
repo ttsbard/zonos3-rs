@@ -35,9 +35,9 @@ RU: **Нативные проверки (до генерации).** Для вс
 | a/castle-ru-seed42.wav == `target/smoke/castle-ru-seed42.wav` of v0.1.0 | byte-identical / побайтно | 352 844 bytes |
 | a/metro-ru-seed42.wav == `target/smoke/metro-ru-seed42.wav` of v0.1.0 | byte-identical / побайтно | 370 484 bytes |
 
-EN: The bundle, zero doses, steered calls before a neutral one and rejected requests change nothing: the same PCM to the bit, and the new build reproduces the v0.1.0 WAVs of the main repository byte for byte (H1, H4 of the research notes).
+EN: The bundle, zero doses, steered calls before a neutral one and rejected requests change nothing: the same PCM to the bit, and the new build reproduces the v0.1.0 WAVs of the main repository byte for byte (H1, H4 of the research notes). After the fast-forward into `main` (`a907aac`) the build, the unit tests and `steering_invariants` passed in the main repository on its own `vendor/`, and the neutral WAVs the test saved are byte-identical to the final run's `a/neutral-start.wav`, `b/neutral-start.wav` and `b/neutral-whisper-word.wav`.
 
-RU: Бандл, нулевые дозы, управляемые вызовы перед нейтральным и отклонённые запросы ничего не меняют: тот же PCM до бита, а новая сборка воспроизводит WAV v0.1.0 основного репозитория байт в байт (Г1, Г4 заметок исследования).
+RU: Бандл, нулевые дозы, управляемые вызовы перед нейтральным и отклонённые запросы ничего не меняют: тот же PCM до бита, а новая сборка воспроизводит WAV v0.1.0 основного репозитория байт в байт (Г1, Г4 заметок исследования). После fast-forward в `main` (`a907aac`) сборка, юнит-тесты и `steering_invariants` прошли в основном репозитории на его собственном `vendor/`, а сохранённые тестом нейтральные WAV побайтно совпали с `a/neutral-start.wav`, `b/neutral-start.wav` и `b/neutral-whisper-word.wav` финального прогона.
 
 ### 2. Error matrix / Матрица ошибок
 
@@ -143,7 +143,7 @@ RU: 27 пар «нейтраль — управление» на одном го
 ## Reproduce / Воспроизвести
 
 ```
-# in the worktree / в worktree (ZONOS3_UPSTREAM -> the main repository's vendor tree, read-only)
+# in the main repository / в основном репозитории (own vendor/, no ZONOS3_UPSTREAM / свой vendor/, ZONOS3_UPSTREAM не нужен)
 .\scripts\cargo.ps1 run -p zonos3 --release --example steer
 .\scripts\cargo.ps1 test -p zonos3 --release --test steering -- --ignored --nocapture
 ```

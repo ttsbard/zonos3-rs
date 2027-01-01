@@ -6,13 +6,7 @@
 
 ## English
 
-**v0.1.0 provides no steering.** The library renders a phrase as-is, and the
-README lists steering among the features that are not connected yet.
-
-The next stage targets **v0.2.0 — expressive speech**, control over how a
-phrase is delivered. The plan is preliminary. It promises no date and no
-frozen API, so names and signatures may still change. Research notes and
-the prototype plan: [docs/en/steering.md](docs/en/steering.md).
+**v0.2.0 adds experimental steering** for phrases and text spans. Listening tests are pending. The API may change. See the [research notes](docs/en/steering.md).
 
 Under the hood steering is a set of vectors in an optional `steer.gguf` file.
 The ggml core applies these vectors itself during generation, to the speaker
@@ -50,7 +44,7 @@ Steps, roughly in order.
   listening.
 
 Measurements and the harness: [experiments/steering/README.md](experiments/steering/README.md).
-See [research/steering progress and next steps](docs/development/README.md).
+See [steering research progress and next steps](docs/development/README.md).
 
 Out of scope. Text markup and presets become a separate TTSBard task once the
 checks above pass. Shouting remains experimental, and no sound tags are
@@ -60,13 +54,7 @@ promised.
 
 ## Русский
 
-**В v0.1.0 steering не входит.** Библиотека озвучивает фразу как есть, а
-README перечисляет steering среди ещё не подключённых возможностей.
-
-Следующий этап нацелен на **v0.2.0 — выразительная речь**, то есть на
-управление тем, как фраза звучит. План предварительный. Он не обещает ни
-даты, ни зафиксированного API, поэтому имена и сигнатуры ещё могут
-измениться. Исследование и план прототипа: [docs/ru/steering.md](docs/ru/steering.md).
+**В v0.2.0 добавлено экспериментальное управление подачей речи** для фраз и фрагментов текста. Прослушивание ещё предстоит. API может измениться. См. [исследование](docs/ru/steering.md).
 
 Внутри steering — набор векторов в необязательном файле `steer.gguf`. Ядро
 ggml само применяет эти векторы при генерации, к speaker embedding или к
@@ -104,7 +92,7 @@ ggml само применяет эти векторы при генерации
   измеренная по три seed на дозу. Диапазоны решаются после прослушивания.
 
 Замеры и harness: [experiments/steering/README.md](experiments/steering/README.md).
-См. [результаты и план исследований в research/steering](docs/development/README.md#русский).
+См. [результаты и план исследований по steering](docs/development/README.md#русский).
 
 Вне рамок этапа. Текстовая разметка и пресеты станут отдельной задачей
 TTSBard после того, как проверки выше пройдут. Крик остаётся экспериментом.

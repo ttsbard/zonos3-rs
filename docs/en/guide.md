@@ -294,8 +294,8 @@ otherwise `State`.
   packaging are not done yet. One synthesis at a time per engine (internal
   mutex); use several engines for parallel requests.
 - The reference encoder (reference codes via zac-encoder + ssl-teacher),
-  steering (steer.gguf), the CFG twin, accents and speech editing are not
-  connected.
+  the CFG twin, accents and speech editing are not connected. Steering (steer.gguf)
+  is experimental in `v0.2.0` and not described here yet: [steering.md](steering.md).
 - Boundary protection is not absolute: `guarded` in `zonos3` and the guard in
   `zonos3_capi.cpp` turn Rust panics and C++ exceptions into error codes /
   `Error::Internal`, but abort paths kill the whole process and cannot be

@@ -4,7 +4,7 @@
 
 ## What works
 
-The `research/steering` branch adds experimental controls to the native bridge and Rust API. Release `v0.1.0` does not include them. The engine reads optional vectors from `steer.gguf` and scales each by a requested strength during synthesis. This needs no second synthesis model.
+`v0.2.0` adds experimental controls to the native bridge and Rust API. Release `v0.1.0` does not include them. The engine reads optional vectors from `steer.gguf` and scales each by a requested strength during synthesis. This needs no second synthesis model.
 
 - `Engine::steer_directions` lists all 65 directions in the tested bundle. The 39 hidden directions can target text spans. The 26 raw directions adjust the speaker embedding for the whole phrase.
 - `SynthRequest::control` targets a phrase. Use `span` with Unicode code point offsets for a passage. The engine rejects raw directions inside spans.
@@ -22,7 +22,7 @@ The `research/steering` branch adds experimental controls to the native bridge a
 
 ### Что сделано
 
-В ветке `research/steering` управление речью подключено через нативный интерфейс и Rust API. В релизе `v0.1.0` этой функции нет. Ядро читает векторы из необязательного файла `steer.gguf` и применяет их с заданной силой во время синтеза. Вторая модель синтеза для этого не нужна.
+В `v0.2.0` управление речью подключено через нативный интерфейс и Rust API. В релизе `v0.1.0` этой функции нет. Ядро читает векторы из необязательного файла `steer.gguf` и применяет их с заданной силой во время синтеза. Вторая модель синтеза для этого не нужна.
 
 - `Engine::steer_directions` возвращает все 65 направлений проверенного набора. 39 направлений типа hidden меняют внутреннее состояние модели и применимы к фрагментам текста. Остальные 26 типа raw меняют представление голоса на всю фразу.
 - `SynthRequest::control` задаёт эффект для фразы. Через `span` можно выделить фрагмент по позициям кодовых точек Unicode. Для raw такое применение отклоняется.

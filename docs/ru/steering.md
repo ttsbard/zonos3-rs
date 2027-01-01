@@ -7,8 +7,8 @@
 
 ## База и статус
 
-Исследование на zonos3-rs `c9ab765`, прототип — в ветке `research/steering` (worktree, без
-коммитов); upstream `9d9dfaae33f8b8303f22966e7b047fb976f261b2`:
+Исследование на zonos3-rs `c9ab765`; прототип сделан в ветке `research/steering` и
+влит fast-forward в `main` (`ca67a29`…`a907aac`); upstream `9d9dfaae33f8b8303f22966e7b047fb976f261b2`:
 [zonos3-steer.cpp](https://github.com/Zyphra/ZONOS3-Mini/blob/9d9dfaae33f8b8303f22966e7b047fb976f261b2/servers/ggml/src/zonos3-steer.cpp),
 [generate.cpp](https://github.com/Zyphra/ZONOS3-Mini/blob/9d9dfaae33f8b8303f22966e7b047fb976f261b2/servers/ggml/src/server/generate.cpp),
 [scheduler.cpp](https://github.com/Zyphra/ZONOS3-Mini/blob/9d9dfaae33f8b8303f22966e7b047fb976f261b2/servers/ggml/src/server/scheduler.cpp).
@@ -83,7 +83,7 @@
 - **Г4. Переноса нет — подтверждена.** После управляемых вызовов, после отклонённых запросов
   и после лесенок нейтраль с тем же seed совпадает с базой бит-в-бит.
 
-## Прототип (реализовано в research/steering; не зафиксировано)
+## Прототип (реализовано, на `main` с `a907aac`; не зафиксировано)
 
 - C++ (`zonos3_capi.{h,cpp}`): поверхность ABI v1 не тронута — `zonos3_abi_version` осталась 1,
   структуры v1 сохранили layout. Steering — отдельные функции с собственной версией
@@ -108,8 +108,8 @@
 - Harness: `.\scripts\cargo.ps1 run -p zonos3 --release --example steer` — кейсы `cases.json`, спаны,
   матрица ошибок, шумовая полоса, лесенки, слепые пары (`out/listening/`, ключ отдельно),
   `report.json`; тест: `.\scripts\cargo.ps1 test -p zonos3 --release --test steering -- --ignored --nocapture`.
-  В worktree сборка идёт с `ZONOS3_UPSTREAM` на vendor-дерево основного репозитория
-  (только чтение).
+  В основном репозитории сборка идёт по собственному `vendor/`; `ZONOS3_UPSTREAM` был нужен
+  только в research-worktree, где своего `vendor/` не было.
 
 ## Иллюстрация запроса (прототип, дозы пробные)
 

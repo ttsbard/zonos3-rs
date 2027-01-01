@@ -1,6 +1,6 @@
 [package]
 name = "zonos3"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Safe Rust API to ZONOS3-Mini speech synthesis (in-process, native ggml pipeline)"
 license = "MIT"
